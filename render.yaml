@@ -23,7 +23,7 @@ services:
         generateValue: true
 
       - key: BACKEND_URL
-        value: https://cheap4u-backend.onrender.com
+        value: https://cheap4u-backend-z0a8.onrender.com
 
       - key: TERMII_API_KEY
         sync: false

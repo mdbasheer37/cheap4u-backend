@@ -64,7 +64,7 @@ class Config:
 
     DEBUG       = os.getenv('DEBUG', 'False').lower() == 'true'
     BACKEND_URL = os.getenv('BACKEND_URL',
-                  'https://cheap4u-backend.onrender.com')
+                  'https://cheap4u-backend-z0a8.onrender.com')
 
     # ── Support Center — AI Chat Assistant ───────────────────────────
     # NEVER expose this key to the mobile app — it is only read here,
