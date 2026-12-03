@@ -87,6 +87,14 @@ def create_app():
     app.register_blueprint(admin_bp)
     app.register_blueprint(plans_bp)
 
+    # Transfer to Banks (wallet -> any Nigerian bank, via Paystack Transfers)
+    try:
+        from bank_transfer import bank_transfer_bp
+        app.register_blueprint(bank_transfer_bp)
+        logger.info('Bank transfer blueprint loaded')
+    except Exception as e:
+        logger.warning(f'bank_transfer.py not loaded — bank transfers disabled: {e}')
+
     # Support Center — AI Chat Assistant
     try:
         from ai_chat import ai_chat_bp
