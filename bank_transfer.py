@@ -33,10 +33,44 @@ from flask import Blueprint, request, jsonify, current_app
 from flask_jwt_extended import jwt_required
 
 from models import db, User, Transaction, Profit
-from routes import _get_user, _verify_pin
+from flask_jwt_extended import get_jwt_identity
 from extensions import limiter
 
 logger = logging.getLogger(__name__)
+
+
+# ── Auth helpers (self-contained, same rules as routes.py) ──────────────────
+def _get_user():
+    """Return (user, error_response) from the JWT identity."""
+    try:
+        user_id = int(get_jwt_identity())
+    except (TypeError, ValueError):
+        return None, (jsonify({'status': 'error', 'message': 'Invalid token'}), 401)
+    user = User.query.get(user_id)
+    if not user:
+        return None, (jsonify({'status': 'error', 'message': 'User not found'}), 404)
+    if not user.is_active:
+        return None, (jsonify({'status': 'error', 'message': 'Account is blocked'}), 403)
+    return user, None
+
+
+def _verify_pin(user, pin):
+    """Server-side transaction PIN check (PIN or 'bio:<token>' fingerprint approval)."""
+    if not pin:
+        return False, 'PIN is required'
+    result = user.check_transaction_auth(pin)
+    db.session.commit()
+    if result == 'ok':
+        return True, None
+    if result == 'bio_invalid':
+        return False, 'Fingerprint approval is no longer valid. Please enter your PIN.'
+    if result == 'locked':
+        minutes = max(1, user.transaction_pin_lock_remaining() // 60)
+        return False, f'Too many incorrect attempts. Try again in {minutes} minute(s).'
+    if result == 'not_set':
+        return False, 'No transaction PIN set. Please set one first.'
+    return False, 'Incorrect transaction PIN'
+
 
 bank_transfer_bp = Blueprint('bank_transfer', __name__, url_prefix='/api/bank-transfer')
 
