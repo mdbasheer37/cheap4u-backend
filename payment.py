@@ -369,14 +369,6 @@ def paystack_webhook():
         except Exception as e:
             logger.error(f'Webhook handler error: {e}')
 
-    elif event_type in ('transfer.success', 'transfer.failed', 'transfer.reversed'):
-        # Result of a wallet -> bank transfer (see bank_transfer.py)
-        try:
-            from bank_transfer import handle_transfer_event
-            handle_transfer_event(event_type, event.get('data', {}))
-        except Exception as e:
-            logger.error(f'Transfer webhook handler error: {e}')
-
     return jsonify({'status': 'success'}), 200
 
 
