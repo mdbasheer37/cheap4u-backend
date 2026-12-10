@@ -404,37 +404,6 @@ def register():
 
 
 # ── Verify OTP ────────────────────────────────────────────────────────
-# Sent once, the first time a user verifies their phone. Runs in a background
-# thread so the verify-otp response is never delayed by the SMS provider.
-WELCOME_SMS_TEXT = (
-    "🎉 Welcome to CHEAP4U!\n\n"
-    "Enjoy more benefits every time you use Cheap4U!\n\n"
-    "✅ Buy Data at affordable prices.\n"
-    "✅ Fund your wallet with ZERO charges.\n"
-    "🎁 Spin & Win – Stand a chance to win ₦20–₦500 every day!\n"
-    "💰 Cashback rewards on eligible transactions.\n"
-    "🏆 Monthly Challenge – Win up to 10% of your monthly transactions!\n"
-    "👥 Refer friends and earn referral bonuses.\n\n"
-    "Why pay more when you can save and earn with Cheap4U?\n\n"
-    "Start enjoying more savings and rewards with every eligible transaction!\n\n"
-    "CHEAP4U – More Savings, More Rewards! 💙"
-)
-
-
-def _send_welcome_sms_async(phone):
-    import threading
-
-    def _run():
-        try:
-            sent, _msg_id, error = send_sms(phone, WELCOME_SMS_TEXT)
-            if not sent:
-                logger.warning(f'Welcome SMS not accepted for {phone}: {error}')
-        except Exception as e:
-            logger.error(f'Welcome SMS failed for {phone}: {e}')
-
-    threading.Thread(target=_run, daemon=True).start()
-
-
 @auth_bp.route('/verify-otp', methods=['POST'])
 @limiter.limit("10 per 10 minutes", key_func=_body_key('user_id'))
 def verify_otp():
@@ -462,12 +431,8 @@ def verify_otp():
 
     otp.is_used      = True
     user             = User.query.get(user_id)
-    first_verification = not user.is_verified
     user.is_verified = True
     db.session.commit()
-
-    if first_verification:
-        _send_welcome_sms_async(user.phone)
 
     # Make sure the account number is ready before the dashboard opens. Normally
     # the job started at sign-up finished long ago (the user was typing the OTP);

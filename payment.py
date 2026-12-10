@@ -346,12 +346,17 @@ def payment_callback():
 # ── Webhook ───────────────────────────────────────────────────────────
 @payment_bp.route('/webhook', methods=['POST'])
 def paystack_webhook():
-    secret = current_app.config.get('PAYSTACK_SECRET_KEY', '').strip()
-    sig    = request.headers.get('x-paystack-signature', '')
+    secret = (current_app.config.get('PAYSTACK_SECRET_KEY', '') or '').strip()
+    if not secret:
+        # With no key configured an attacker could "sign" a webhook with an
+        # empty key, so refuse everything instead of accepting forged events.
+        logger.error('Webhook: PAYSTACK_SECRET_KEY is not set — rejecting webhook')
+        return jsonify({'status': 'error', 'message': 'Webhook not configured'}), 503
+    sig    = request.headers.get('x-paystack-signature', '') or ''
     body   = request.get_data()
 
     expected = hmac.new(secret.encode('utf-8'), body, hashlib.sha512).hexdigest()
-    if not hmac.compare_digest(sig, expected):
+    if not hmac.compare_digest(sig.encode('utf-8'), expected.encode('utf-8')):
         logger.warning('Webhook: invalid signature rejected')
         return jsonify({'status': 'error', 'message': 'Invalid signature'}), 401
 
@@ -375,7 +380,11 @@ def paystack_webhook():
             from bank_transfer import handle_transfer_event
             handle_transfer_event(event_type, event.get('data', {}))
         except Exception as e:
+            # Answer 500 (not 200) so Paystack RETRIES the event later —
+            # settlement is idempotent, so a retry is always safe.
+            db.session.rollback()
             logger.error(f'Transfer webhook handler error: {e}')
+            return jsonify({'status': 'error', 'message': 'Temporary error, retry'}), 500
 
     return jsonify({'status': 'success'}), 200
 

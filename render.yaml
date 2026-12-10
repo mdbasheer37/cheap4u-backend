@@ -49,6 +49,16 @@ services:
       - key: VTUNAIJA_BASE_URL
         value: https://vtunaija.com.ng/api
 
+      # ── Bank transfers (all optional; defaults shown) ──
+      - key: BANK_TRANSFER_ENABLED      # set to false to stop new transfers instantly
+        value: "true"
+      - key: BANK_TRANSFER_MIN
+        value: "100"
+      - key: BANK_TRANSFER_MAX
+        value: "200000"
+      - key: BANK_TRANSFER_DAILY_LIMIT
+        value: "500000"
+
       - key: PROFIT_MARGIN_AIRTIME
         value: "5"
 

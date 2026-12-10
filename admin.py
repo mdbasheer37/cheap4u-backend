@@ -193,6 +193,143 @@ def get_all_transactions():
     })
 
 
+# ── Bank transfers (wallet -> any Nigerian bank, see bank_transfer.py) ─────
+def _bt_row(t):
+    from bank_transfer import needs_manual_review
+    d = t.details or {}
+    return {
+        'id': t.id,
+        'reference': t.reference,
+        'status': t.status,
+        'user': {'id': t.user.id if t.user else None,
+                 'name': t.user.name if t.user else 'Unknown',
+                 'email': t.user.email if t.user else None},
+        'recipient_name': d.get('account_name'),
+        'bank_name': d.get('bank_name'),
+        'account_number': d.get('account_number'),
+        'name_verified': bool(d.get('name_verified')),
+        'amount': d.get('recipient_amount'),
+        'fee': d.get('fee'),
+        'total_charged': t.amount,
+        'profit': t.profit or 0.0,
+        'narration': d.get('narration', ''),
+        'refunded': bool(d.get('refunded')),
+        'transfer_code': d.get('transfer_code'),
+        'needs_review': needs_manual_review(t),
+        'audit': d.get('audit', []),
+        'created_at': t.created_at.isoformat() if t.created_at else None,
+    }
+
+
+@admin_bp.route('/bank-transfers', methods=['GET'])
+@admin_required
+def admin_list_bank_transfers():
+    """List bank transfers. ?status=pending|success|failed|reversed|review
+    &q=<reference / account number / recipient name / user email>&limit=&page="""
+    from bank_transfer import needs_manual_review
+    status = (request.args.get('status') or '').strip().lower()
+    q = (request.args.get('q') or '').strip()
+    try:
+        limit = max(1, min(int(request.args.get('limit', 50)), 200))
+        page = max(1, int(request.args.get('page', 1)))
+    except (TypeError, ValueError):
+        limit, page = 50, 1
+
+    query = Transaction.query.filter(Transaction.type == 'bank_transfer')
+    if status in ('pending', 'success', 'failed', 'reversed'):
+        query = query.filter(Transaction.status == status)
+    # Searching (reference / account number / recipient / user) and the
+    # "review" filter look inside the JSON details, so they scan the newest
+    # 5000 transfers in Python; the plain list is paged in SQL.
+    if q or status == 'review':
+        rows = query.order_by(Transaction.created_at.desc()).limit(5000).all()
+    else:
+        rows = query.order_by(Transaction.created_at.desc()).limit(limit).offset((page - 1) * limit).all()
+
+    out = []
+    for t in rows:
+        row = _bt_row(t)
+        if q:
+            ql = q.lower()
+            hit = (ql in (t.reference or '').lower()
+                   or ql in (row['account_number'] or '')
+                   or ql in (row['recipient_name'] or '').lower()
+                   or ql in (row['user']['email'] or '').lower()
+                   or ql in (row['user']['name'] or '').lower())
+            if not hit:
+                continue
+        if status == 'review' and not row['needs_review']:
+            continue
+        out.append(row)
+    if q or status == 'review':
+        out = out[(page - 1) * limit: page * limit]
+    return jsonify({'status': 'success', 'data': out})
+
+
+@admin_bp.route('/bank-transfers/summary', methods=['GET'])
+@admin_required
+def admin_bank_transfer_summary():
+    from bank_transfer import needs_manual_review, _day_start_utc, REVIEW_AFTER_MINUTES
+    secret = (current_app.config.get('PAYSTACK_SECRET_KEY', '') or '').strip()
+    rows = Transaction.query.filter(Transaction.type == 'bank_transfer').all()
+    day_start = _day_start_utc()
+
+    def blank():
+        return {'count': 0, 'amount': 0.0, 'fees': 0.0}
+    by_status = {s: blank() for s in ('success', 'pending', 'failed', 'reversed')}
+    today = blank()
+    review = []
+    profit = 0.0
+    for t in rows:
+        d = t.details or {}
+        b = by_status.setdefault(t.status, blank())
+        b['count'] += 1
+        b['amount'] += float(d.get('recipient_amount') or 0)
+        b['fees'] += float(d.get('fee') or 0)
+        if t.status == 'success':
+            profit += float(t.profit or 0)
+            if t.created_at and t.created_at >= day_start:
+                today['count'] += 1
+                today['amount'] += float(d.get('recipient_amount') or 0)
+                today['fees'] += float(d.get('fee') or 0)
+        if needs_manual_review(t):
+            review.append(t.reference)
+    for b in list(by_status.values()) + [today]:
+        b['amount'] = round(b['amount'], 2)
+        b['fees'] = round(b['fees'], 2)
+    mode = 'not_configured'
+    if secret:
+        mode = 'test' if secret.startswith('sk_test') else 'live' if secret.startswith('sk_live') else 'unknown'
+    return jsonify({'status': 'success', 'data': {
+        'by_status': by_status,
+        'today_successful': today,
+        'total_profit': round(profit, 2),
+        'needs_review_count': len(review),
+        'needs_review_references': review[:50],
+        'review_after_minutes': REVIEW_AFTER_MINUTES,
+        'paystack_mode': mode,
+    }})
+
+
+@admin_bp.route('/bank-transfers/recheck', methods=['POST'])
+@admin_required
+def admin_recheck_bank_transfers():
+    """Ask Paystack about every old pending transfer (or one: {"reference": ...})."""
+    from bank_transfer import reconcile_all_pending, _settle_from_paystack
+    ref = ((request.get_json(silent=True) or {}).get('reference') or '').strip()
+    if ref:
+        t = Transaction.query.filter_by(reference=ref, type='bank_transfer').first()
+        if not t:
+            return jsonify({'status': 'error', 'message': 'Transfer not found'}), 404
+        if t.status == 'pending':
+            _settle_from_paystack(t)
+            db.session.refresh(t)
+        return jsonify({'status': 'success', 'data': _bt_row(t)})
+    checked = reconcile_all_pending()
+    return jsonify({'status': 'success', 'message': f'Re-checked {checked} pending transfer(s)',
+                    'data': {'checked': checked}})
+
+
 @admin_bp.route('/profit', methods=['GET'])
 @admin_required
 def get_profit_summary():
@@ -248,7 +385,7 @@ def get_sales_stats():
         ).filter(Transaction.created_at >= start, Transaction.created_at < end,
                  Transaction.status == 'success').group_by(Transaction.service_type).all()
         result = {s: {'sales': 0.0, 'profit': 0.0, 'count': 0}
-                  for s in ('airtime','data','electricity','cable_tv','exam_pin','wallet_funding')}
+                  for s in ('airtime','data','electricity','cable_tv','exam_pin','wallet_funding','transfer_to_bank')}
         for svc, sales, profit, count in rows:
             if svc in result:
                 result[svc] = {'sales': round(float(sales or 0), 2),
